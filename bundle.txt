@@ -1,0 +1,1244 @@
+=== FILE: settings.gradle.kts ===
+pluginManagement {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories { google(); mavenCentral() }
+}
+rootProject.name = "GlassFinance"
+include(":app")
+=== FILE: build.gradle.kts ===
+plugins {
+    id("com.android.application") version "8.7.0" apply false
+    id("org.jetbrains.kotlin.android") version "2.0.20" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.0.20" apply false
+}
+=== FILE: gradle.properties ===
+org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+android.useAndroidX=true
+android.nonTransitiveRClass=true
+kotlin.code.style=official
+=== FILE: app/build.gradle.kts ===
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "app.glassfinance"
+    compileSdk = 35
+    defaultConfig {
+        applicationId = "app.glassfinance"
+        minSdk = 33
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0"
+    }
+    buildTypes { release { isMinifyEnabled = false } }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+    buildFeatures { compose = true }
+}
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2024.09.03"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.animation:animation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.activity:activity-compose:1.9.2")
+    implementation("androidx.core:core-ktx:1.13.1")
+}
+=== FILE: app/src/main/AndroidManifest.xml ===
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application
+        android:allowBackup="true"
+        android:label="Catatan Keuangan"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme">
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+=== FILE: app/src/main/res/values/themes.xml ===
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FF6EC6D9</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>
+=== FILE: app/src/main/java/app/glassfinance/Shaders.kt ===
+package app.glassfinance
+
+/** Shader AGSL ini diambil apa adanya dari base.apk. */
+object Shaders {
+    private val COMMON = """
+float radiusAt(float2 centeredCoord, float4 radii) {
+    if (centeredCoord.x >= 0.0) {
+        if (centeredCoord.y <= 0.0) return radii.y;
+        else return radii.z;
+    } else {
+        if (centeredCoord.y <= 0.0) return radii.x;
+        else return radii.w;
+    }
+}
+
+float sdRoundedRect(float2 coord, float2 halfSize, float radius) {
+    float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
+    float outside = length(max(cornerCoord, 0.0)) - radius;
+    float inside = min(max(cornerCoord.x, cornerCoord.y), 0.0);
+    return outside + inside;
+}
+
+float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
+    float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
+    if (cornerCoord.x >= 0.0 || cornerCoord.y >= 0.0) {
+        return sign(coord) * normalize(max(cornerCoord, 0.0));
+    } else {
+        float gradX = step(cornerCoord.y, cornerCoord.x);
+        return sign(coord) * float2(gradX, 1.0 - gradX);
+    }
+}
+
+float circleMap(float x) {
+    return 1.0 - sqrt(1.0 - x * x);
+}
+"""
+
+    val REFRACTION = """
+uniform shader content;
+
+uniform float2 size;
+uniform float2 offset;
+uniform float4 cornerRadii;
+uniform float refractionHeight;
+uniform float refractionAmount;
+uniform float depthEffect;
+
+""" + COMMON + """
+half4 main(float2 coord) {
+    float2 halfSize = size * 0.5;
+    float2 centeredCoord = (coord + offset) - halfSize;
+    float radius = radiusAt(centeredCoord, cornerRadii);
+
+    float sd = sdRoundedRect(centeredCoord, halfSize, radius);
+    if (-sd >= refractionHeight) {
+        return content.eval(coord);
+    }
+    sd = min(sd, 0.0);
+
+    float d = circleMap(1.0 - -sd / refractionHeight) * refractionAmount;
+    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
+    float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * normalize(centeredCoord));
+
+    float2 refractedCoord = coord + d * grad;
+    return content.eval(refractedCoord);
+}
+"""
+
+    val REFRACTION_DISP = """
+uniform shader content;
+
+uniform float2 size;
+uniform float2 offset;
+uniform float4 cornerRadii;
+uniform float refractionHeight;
+uniform float refractionAmount;
+uniform float depthEffect;
+uniform float chromaticAberration;
+
+""" + COMMON + """
+half4 main(float2 coord) {
+    float2 halfSize = size * 0.5;
+    float2 centeredCoord = (coord + offset) - halfSize;
+    float radius = radiusAt(centeredCoord, cornerRadii);
+
+    float sd = sdRoundedRect(centeredCoord, halfSize, radius);
+    if (-sd >= refractionHeight) {
+        return content.eval(coord);
+    }
+    sd = min(sd, 0.0);
+
+    float d = circleMap(1.0 - -sd / refractionHeight) * refractionAmount;
+    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
+    float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * normalize(centeredCoord));
+
+    float2 refractedCoord = coord + d * grad;
+    float dispersionIntensity = chromaticAberration * ((centeredCoord.x * centeredCoord.y) / (halfSize.x * halfSize.y));
+    float2 dispersedCoord = d * grad * dispersionIntensity;
+
+    half4 color = half4(0.0);
+
+    half4 red = content.eval(refractedCoord + dispersedCoord);
+    color.r += red.r / 3.5;
+    color.a += red.a / 7.0;
+
+    half4 orange = content.eval(refractedCoord + dispersedCoord * (2.0 / 3.0));
+    color.r += orange.r / 3.5;
+    color.g += orange.g / 7.0;
+    color.a += orange.a / 7.0;
+
+    half4 yellow = content.eval(refractedCoord + dispersedCoord * (1.0 / 3.0));
+    color.r += yellow.r / 3.5;
+    color.g += yellow.g / 3.5;
+    color.a += yellow.a / 7.0;
+
+    half4 green = content.eval(refractedCoord);
+    color.g += green.g / 3.5;
+    color.a += green.a / 7.0;
+
+    half4 cyan = content.eval(refractedCoord - dispersedCoord * (1.0 / 3.0));
+    color.g += cyan.g / 3.5;
+    color.b += cyan.b / 3.0;
+    color.a += cyan.a / 7.0;
+
+    half4 blue = content.eval(refractedCoord - dispersedCoord * (2.0 / 3.0));
+    color.b += blue.b / 3.0;
+    color.a += blue.a / 7.0;
+
+    half4 purple = content.eval(refractedCoord - dispersedCoord);
+    color.r += purple.r / 7.0;
+    color.b += purple.b / 3.0;
+    color.a += purple.a / 7.0;
+
+    return color;
+}
+"""
+
+    val HIGHLIGHT = """
+uniform float2 size;
+uniform float4 cornerRadii;
+layout(color) uniform half4 color;
+uniform float angle;
+uniform float falloff;
+
+""" + COMMON + """
+half4 main(float2 coord) {
+    float2 halfSize = size * 0.5;
+    float2 centeredCoord = coord - halfSize;
+    float radius = radiusAt(centeredCoord, cornerRadii);
+
+    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
+    float2 grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
+    float2 normal = float2(cos(angle), sin(angle));
+    float d = dot(grad, normal);
+    float intensity = pow(abs(d), falloff);
+    return color * intensity;
+}
+"""
+
+    val PRESS = """
+uniform float2 size;
+layout(color) uniform half4 color;
+uniform float radius;
+uniform float2 position;
+
+half4 main(float2 coord) {
+    float dist = distance(coord, position);
+    float intensity = smoothstep(radius, radius * 0.5, dist);
+    return color * intensity;
+}
+"""
+}
+=== FILE: app/src/main/java/app/glassfinance/Glass.kt ===
+package app.glassfinance
+
+import android.graphics.Bitmap
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.RuntimeShader
+import android.graphics.Shader
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.matchParentSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+val Ink = Color(0xFF0B2233)
+val Blue = Color(0xFF0088FF)
+val Green = Color(0xFF0A7F55)
+val Red = Color(0xFFD11D48)
+
+/** Wallpaper = backdrop kaca. Kaca menggambar ulang wallpaper ini lalu membiaskannya. */
+class WallpaperState(val image: ImageBitmap, private val small: Bitmap) {
+    var size by mutableStateOf(Size.Zero)
+
+    /** Luminance rata-rata 5x5 sampel, bobot Rec.709 (sama seperti APK). */
+    fun luminance(r: Rect): Float {
+        val cw = size.width
+        val ch = size.height
+        if (cw <= 0f || ch <= 0f) return 0.5f
+        val bw = small.width
+        val bh = small.height
+        val s = max(cw / bw, ch / bh)
+        val ox = (cw - bw * s) / 2f
+        val oy = (ch - bh * s) / 2f
+        var sum = 0f
+        for (i in 0 until 5) for (j in 0 until 5) {
+            val x = r.left + r.width * (i + 0.5f) / 5f
+            val y = r.top + r.height * (j + 0.5f) / 5f
+            val px = ((x - ox) / s).toInt().coerceIn(0, bw - 1)
+            val py = ((y - oy) / s).toInt().coerceIn(0, bh - 1)
+            val c = small.getPixel(px, py)
+            sum += 0.2126f * android.graphics.Color.red(c) / 255f +
+                0.7152f * android.graphics.Color.green(c) / 255f +
+                0.0722f * android.graphics.Color.blue(c) / 255f
+        }
+        return sum / 25f
+    }
+}
+
+val LocalWallpaper = staticCompositionLocalOf<WallpaperState> { error("WallpaperState belum disediakan") }
+
+fun DrawScope.drawWallpaper(img: ImageBitmap, cs: Size) {
+    if (cs.width <= 0f || cs.height <= 0f) return
+    val s = max(cs.width / img.width, cs.height / img.height)
+    val dw = (img.width * s).roundToInt()
+    val dh = (img.height * s).roundToInt()
+    drawImage(
+        image = img,
+        srcOffset = IntOffset.Zero,
+        srcSize = IntSize(img.width, img.height),
+        dstOffset = IntOffset(((cs.width - dw) / 2f).roundToInt(), ((cs.height - dh) / 2f).roundToInt()),
+        dstSize = IntSize(dw, dh),
+        filterQuality = FilterQuality.Medium
+    )
+}
+
+@Composable
+fun adaptiveColor(rect: Rect?): Color {
+    val wp = LocalWallpaper.current
+    val lum = if (rect == null) 0.5f else wp.luminance(rect)
+    return animateColorAsState(if (lum > 0.5f) Ink else Color.White, tween(1000), label = "adaptive").value
+}
+
+data class GlassSpec(
+    val blur: Dp = 3.dp,
+    val refract: Boolean = true,
+    val refractionHeight: Dp = 14.dp,
+    val refractionAmount: Dp = 22.dp,
+    val depth: Float = 0f,
+    val dispersion: Float = 0f
+)
+
+val CardSpec = GlassSpec(blur = 14.dp, refractionHeight = 10.dp, refractionAmount = 14.dp)
+
+@Composable
+fun GlassSurface(
+    modifier: Modifier = Modifier,
+    corner: Dp? = null,
+    spec: GlassSpec = GlassSpec(),
+    tint: Color = Color.Transparent,
+    hueTint: Boolean = false,
+    pressProgress: Float = 0f,
+    pressPos: Offset = Offset.Zero,
+    content: @Composable BoxScope.() -> Unit = {}
+) {
+    val wp = LocalWallpaper.current
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    val refr = remember(spec.dispersion > 0f) {
+        RuntimeShader(if (spec.dispersion > 0f) Shaders.REFRACTION_DISP else Shaders.REFRACTION)
+    }
+    val hl = remember { RuntimeShader(Shaders.HIGHLIGHT) }
+    val prs = remember { lazy(LazyThreadSafetyMode.NONE) { RuntimeShader(Shaders.PRESS) } }
+
+    Box(modifier.onGloballyPositioned { origin = it.positionInRoot() }) {
+        // 1) backdrop: wallpaper di-blur lalu dibiaskan
+        Box(
+            Modifier
+                .matchParentSize()
+                .graphicsLayer {
+                    clip = true
+                    shape = if (corner == null) RoundedCornerShape(50) else RoundedCornerShape(corner)
+                    val w = size.width
+                    val h = size.height
+                    val r = if (corner == null) min(w, h) / 2f else min(corner.toPx(), min(w, h) / 2f)
+                    var eff: AndroidRenderEffect? = null
+                    val blurPx = spec.blur.toPx()
+                    if (blurPx > 0f) eff = AndroidRenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
+                    if (spec.refract && w > 0f && h > 0f) {
+                        refr.setFloatUniform("size", w, h)
+                        refr.setFloatUniform("offset", 0f, 0f)
+                        refr.setFloatUniform("cornerRadii", floatArrayOf(r, r, r, r))
+                        refr.setFloatUniform("refractionHeight", min(spec.refractionHeight.toPx(), min(w, h) / 2f))
+                        refr.setFloatUniform("refractionAmount", -spec.refractionAmount.toPx())
+                        refr.setFloatUniform("depthEffect", spec.depth)
+                        if (spec.dispersion > 0f) refr.setFloatUniform("chromaticAberration", spec.dispersion)
+                        val re = AndroidRenderEffect.createRuntimeShaderEffect(refr, "content")
+                        eff = if (eff != null) AndroidRenderEffect.createChainEffect(re, eff) else re
+                    }
+                    renderEffect = eff?.asComposeRenderEffect()
+                }
+                .drawBehind {
+                    val o = origin
+                    translate(-o.x, -o.y) { drawWallpaper(wp.image, wp.size) }
+                }
+        )
+        // 2) tint, press highlight, highlight tepi
+        Box(
+            Modifier.matchParentSize().drawBehind {
+                val w = size.width
+                val h = size.height
+                val r = if (corner == null) min(w, h) / 2f else min(corner.toPx(), min(w, h) / 2f)
+                val cr = CornerRadius(r)
+                if (tint.alpha > 0f) {
+                    if (hueTint) {
+                        drawRoundRect(tint.copy(alpha = 1f), cornerRadius = cr, blendMode = BlendMode.Hue)
+                        drawRoundRect(tint.copy(alpha = 0.75f), cornerRadius = cr)
+                    } else {
+                        drawRoundRect(tint, cornerRadius = cr)
+                    }
+                }
+                if (pressProgress > 0.01f) {
+                    val p = prs.value
+                    p.setFloatUniform("size", w, h)
+                    p.setColorUniform("color", Color.White.copy(alpha = 0.35f * pressProgress).toArgb())
+                    p.setFloatUniform("radius", h * 1.6f)
+                    p.setFloatUniform("position", pressPos.x, pressPos.y)
+                    drawRoundRect(ShaderBrush(p), cornerRadius = cr)
+                }
+                val sw = 1.3.dp.toPx()
+                hl.setFloatUniform("size", w, h)
+                hl.setFloatUniform("cornerRadii", floatArrayOf(r, r, r, r))
+                hl.setColorUniform("color", Color.White.copy(alpha = 0.6f).toArgb())
+                hl.setFloatUniform("angle", 0.785f)
+                hl.setFloatUniform("falloff", 1.5f)
+                drawRoundRect(
+                    brush = ShaderBrush(hl),
+                    topLeft = Offset(sw / 2f, sw / 2f),
+                    size = Size(w - sw, h - sw),
+                    cornerRadius = CornerRadius(max(r - sw / 2f, 0f)),
+                    style = Stroke(sw)
+                )
+            }
+        )
+        content()
+    }
+}
+
+@Composable
+fun GlassCard(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+    GlassSurface(
+        modifier = modifier.fillMaxWidth(),
+        corner = 28.dp,
+        spec = CardSpec,
+        tint = Color.White.copy(alpha = 0.42f),
+        content = content
+    )
+}
+
+@Composable
+fun GlassButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = Color.Transparent,
+    hue: Boolean = false,
+    textColor: Color? = null,
+    height: Dp = 48.dp,
+    fontSize: TextUnit = 16.sp
+) {
+    var pressed by remember { mutableStateOf(false) }
+    var pos by remember { mutableStateOf(Offset.Zero) }
+    var rect by remember { mutableStateOf<Rect?>(null) }
+    val p by animateFloatAsState(if (pressed) 1f else 0f, spring(stiffness = Spring.StiffnessMedium), label = "press")
+    val click by rememberUpdatedState(onClick)
+    val fg = textColor ?: adaptiveColor(rect)
+    GlassSurface(
+        modifier = modifier
+            .height(height)
+            .graphicsLayer { scaleX = 1f + 0.05f * p; scaleY = 1f + 0.05f * p }
+            .onGloballyPositioned { rect = it.boundsInRoot() }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = { o -> pos = o; pressed = true; tryAwaitRelease(); pressed = false },
+                    onTap = { click() }
+                )
+            },
+        corner = null,
+        tint = tint,
+        hueTint = hue,
+        pressProgress = p,
+        pressPos = pos
+    ) {
+        Box(Modifier.padding(horizontal = 20.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
+            Text(text, color = fg, fontSize = fontSize, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+fun TabIcon(i: Int, color: Color) {
+    Canvas(Modifier.size(24.dp)) {
+        val sw = 2.dp.toPx()
+        val s = size.width
+        when (i) {
+            0 -> {
+                drawRoundRect(color, Offset(s * 0.18f, s * 0.1f), Size(s * 0.64f, s * 0.8f), CornerRadius(s * 0.1f), style = Stroke(sw))
+                for (k in 0..2) {
+                    val y = s * (0.32f + 0.18f * k)
+                    drawLine(color, Offset(s * 0.32f, y), Offset(s * 0.68f, y), sw, StrokeCap.Round)
+                }
+            }
+            1 -> {
+                val hs = floatArrayOf(0.35f, 0.6f, 0.8f)
+                for (k in 0..2) {
+                    val x = s * (0.24f + 0.26f * k)
+                    drawLine(color, Offset(x, s * 0.86f), Offset(x, s * (0.86f - hs[k])), sw * 1.7f, StrokeCap.Round)
+                }
+            }
+            else -> {
+                drawRoundRect(color, Offset(s * 0.2f, s * 0.08f), Size(s * 0.6f, s * 0.84f), CornerRadius(s * 0.1f), style = Stroke(sw))
+                drawLine(color, Offset(s * 0.32f, s * 0.28f), Offset(s * 0.68f, s * 0.28f), sw, StrokeCap.Round)
+                for (cx in floatArrayOf(0.36f, 0.64f)) for (cy in floatArrayOf(0.5f, 0.7f)) {
+                    drawCircle(color, sw * 0.55f, Offset(s * cx, s * cy))
+                }
+            }
+        }
+    }
+}
+
+/** Bottom tabs: track kaca + thumb lensa yang bisa di-drag dan snap ke tab terdekat. */
+@Composable
+fun GlassTabBar(
+    labels: List<String>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 64.dp
+) {
+    val n = labels.size
+    val pad = 4.dp
+    BoxWithConstraints(modifier.fillMaxWidth().height(height)) {
+        val tabW = (maxWidth - pad * 2) / n
+        val tabWpx = with(androidx.compose.ui.platform.LocalDensity.current) { tabW.toPx() }
+        val padPx = with(androidx.compose.ui.platform.LocalDensity.current) { pad.toPx() }
+        val pos = remember { Animatable(selected.toFloat()) }
+        val scope = rememberCoroutineScope()
+        var pressed by remember { mutableStateOf(false) }
+        val ps by animateFloatAsState(if (pressed) 1f else 0f, label = "thumbPress")
+        var rect by remember { mutableStateOf<Rect?>(null) }
+        val fg = adaptiveColor(rect)
+        val sel by rememberUpdatedState(onSelect)
+        val settle = spring<Float>(dampingRatio = 0.72f, stiffness = 380f)
+
+        LaunchedEffect(selected) { pos.animateTo(selected.toFloat(), settle) }
+
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { rect = it.boundsInRoot() }
+                .pointerInput(n) {
+                    detectTapGestures(
+                        onPress = { pressed = true; tryAwaitRelease(); pressed = false },
+                        onTap = { o -> sel(((o.x - padPx) / tabWpx).toInt().coerceIn(0, n - 1)) }
+                    )
+                }
+                .pointerInput(n) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { pressed = true },
+                        onDragEnd = {
+                            pressed = false
+                            val t = pos.value.roundToInt().coerceIn(0, n - 1)
+                            sel(t)
+                            scope.launch { pos.animateTo(t.toFloat(), settle) }
+                        },
+                        onDragCancel = { pressed = false }
+                    ) { change, dx ->
+                        change.consume()
+                        scope.launch { pos.snapTo((pos.value + dx / tabWpx).coerceIn(0f, (n - 1).toFloat())) }
+                    }
+                }
+        ) {
+            GlassSurface(
+                Modifier.fillMaxSize(),
+                corner = null,
+                spec = GlassSpec(blur = 10.dp, refract = false),
+                tint = Color.White.copy(alpha = 0.14f)
+            )
+            GlassSurface(
+                Modifier
+                    .offset { IntOffset((padPx + pos.value * tabWpx).roundToInt(), padPx.roundToInt()) }
+                    .width(tabW)
+                    .height(height - pad * 2)
+                    .graphicsLayer { scaleX = 1f + 0.12f * ps; scaleY = 1f + 0.12f * ps },
+                corner = null,
+                spec = GlassSpec(blur = 1.dp, refractionHeight = 26.dp, refractionAmount = 38.dp, depth = 0.2f, dispersion = 0.5f),
+                tint = Color.White.copy(alpha = 0.10f)
+            )
+            Row(Modifier.fillMaxSize().padding(pad)) {
+                labels.forEachIndexed { i, l ->
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                    ) {
+                        TabIcon(i, fg)
+                        Text(l, color = fg, fontSize = 11.sp, fontWeight = if (i == selected) FontWeight.ExtraBold else FontWeight.Medium)
+                    }
+                }
+            }
+        }
+    }
+}
+=== FILE: app/src/main/java/app/glassfinance/Data.kt ===
+package app.glassfinance
+
+import android.content.Context
+import androidx.compose.runtime.mutableStateListOf
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+
+/** type: 0 = pemasukan, 1 = pengeluaran */
+data class Tx(val id: Long, val type: Int, val amount: Long, val category: String, val note: String, val time: Long)
+
+val ID: Locale = Locale.forLanguageTag("id-ID")
+
+fun rp(v: Long): String = "Rp " + NumberFormat.getInstance(ID).format(v)
+fun dateFmt(t: Long): String = SimpleDateFormat("d MMM", ID).format(Date(t))
+fun monthLabel(): String = SimpleDateFormat("MMMM yyyy", ID).format(Date())
+fun monthStart(): Long = Calendar.getInstance().apply {
+    set(Calendar.DAY_OF_MONTH, 1)
+    set(Calendar.HOUR_OF_DAY, 0)
+    set(Calendar.MINUTE, 0)
+    set(Calendar.SECOND, 0)
+    set(Calendar.MILLISECOND, 0)
+}.timeInMillis
+
+val ExpenseCats = listOf("Makan", "Transport", "Belanja", "Tagihan", "Hiburan", "Kesehatan", "Lainnya")
+val IncomeCats = listOf("Gaji", "Bonus", "Usaha", "Lainnya")
+
+class Store(ctx: Context) {
+    private val sp = ctx.getSharedPreferences("fin", Context.MODE_PRIVATE)
+    val items = mutableStateListOf<Tx>()
+
+    init {
+        val loaded = ArrayList<Tx>()
+        try {
+            val a = JSONArray(sp.getString("tx", "[]"))
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                loaded.add(Tx(o.getLong("id"), o.getInt("type"), o.getLong("amount"), o.getString("cat"), o.getString("note"), o.getLong("time")))
+            }
+        } catch (e: Exception) {
+        }
+        loaded.sortByDescending { it.time }
+        items.addAll(loaded)
+    }
+
+    fun add(tx: Tx) {
+        items.add(0, tx)
+        save()
+    }
+
+    fun remove(id: Long) {
+        items.removeAll { it.id == id }
+        save()
+    }
+
+    private fun save() {
+        val a = JSONArray()
+        for (t in items) {
+            a.put(
+                JSONObject().put("id", t.id).put("type", t.type).put("amount", t.amount)
+                    .put("cat", t.category).put("note", t.note).put("time", t.time)
+            )
+        }
+        sp.edit().putString("tx", a.toString()).apply()
+    }
+}
+
+/** Kalkulator: + − × ÷ dan % (postfix = dibagi 100). */
+object Calc {
+    fun eval(s: String): Double? {
+        if (s.isEmpty()) return null
+        return try {
+            val p = Parser(s)
+            val v = p.expr()
+            if (p.i != s.length || v.isNaN() || v.isInfinite()) null else v
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun fmt(v: Double): String {
+        if (v == Math.rint(v) && abs(v) < 1e15) return v.toLong().toString()
+        return String.format(Locale.US, "%.8f", v).trimEnd('0').trimEnd('.')
+    }
+
+    private class Parser(val s: String) {
+        var i = 0
+        fun expr(): Double {
+            var v = term()
+            while (i < s.length && (s[i] == '+' || s[i] == '−')) {
+                val op = s[i++]
+                val t = term()
+                v = if (op == '+') v + t else v - t
+            }
+            return v
+        }
+
+        fun term(): Double {
+            var v = factor()
+            while (i < s.length && (s[i] == '×' || s[i] == '÷')) {
+                val op = s[i++]
+                val f = factor()
+                v = if (op == '×') v * f else v / f
+            }
+            return v
+        }
+
+        fun factor(): Double {
+            if (i < s.length && s[i] == '−') {
+                i++
+                return -factor()
+            }
+            val st = i
+            while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
+            if (st == i) throw IllegalStateException("angka diharapkan")
+            var v = s.substring(st, i).toDouble()
+            while (i < s.length && s[i] == '%') {
+                i++
+                v /= 100.0
+            }
+            return v
+        }
+    }
+}
+=== FILE: app/src/main/java/app/glassfinance/Screens.kt ===
+package app.glassfinance
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+@Composable
+fun ScreenTitle(title: String, sub: String) {
+    var rect by remember { mutableStateOf<Rect?>(null) }
+    val c = adaptiveColor(rect)
+    Column(Modifier.padding(top = 24.dp, bottom = 8.dp).onGloballyPositioned { rect = it.boundsInRoot() }) {
+        Text(title, color = c, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.8).sp)
+        Text(sub, color = c.copy(alpha = 0.8f), fontSize = 14.sp)
+    }
+}
+
+// ───────────── Catatan ─────────────
+
+@Composable
+fun NotesScreen(store: Store, onAdd: () -> Unit) {
+    val txs = store.items
+    val income = txs.filter { it.type == 0 }.sumOf { it.amount }
+    val expense = txs.filter { it.type == 1 }.sumOf { it.amount }
+    var openId by remember { mutableStateOf<Long?>(null) }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize().statusBarsPadding(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 200.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item { ScreenTitle("Catatan", "Pemasukan dan pengeluaranmu") }
+            item {
+                GlassCard {
+                    Column(Modifier.padding(20.dp)) {
+                        Text("Saldo", color = Ink.copy(alpha = 0.7f), fontSize = 14.sp)
+                        Text(rp(income - expense), color = Ink, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
+                        Spacer(Modifier.height(12.dp))
+                        Row(Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Pemasukan", color = Ink.copy(alpha = 0.7f), fontSize = 13.sp)
+                                Text(rp(income), color = Green, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text("Pengeluaran", color = Ink.copy(alpha = 0.7f), fontSize = 13.sp)
+                                Text(rp(expense), color = Red, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            if (txs.isEmpty()) {
+                item {
+                    GlassCard {
+                        Text(
+                            "Belum ada catatan. Ketuk Tambah untuk mulai.",
+                            color = Ink, modifier = Modifier.padding(20.dp), fontSize = 15.sp
+                        )
+                    }
+                }
+            }
+            items(txs, key = { it.id }) { tx ->
+                TxRow(tx, openId == tx.id, { openId = if (openId == tx.id) null else tx.id }, { store.remove(tx.id) })
+            }
+        }
+        GlassButton(
+            "+ Tambah", onAdd,
+            Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 20.dp, bottom = 96.dp),
+            tint = Blue, hue = true, textColor = Color.White
+        )
+    }
+}
+
+@Composable
+fun TxRow(tx: Tx, open: Boolean, onClick: () -> Unit, onDelete: () -> Unit) {
+    val click by rememberUpdatedState(onClick)
+    GlassCard(Modifier.pointerInput(Unit) { detectTapGestures { click() } }) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape)
+                        .background(if (tx.type == 0) Green.copy(alpha = 0.2f) else Red.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) { Text(tx.category.take(1), color = Ink, fontWeight = FontWeight.Bold) }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(tx.category, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    val sub = dateFmt(tx.time) + if (tx.note.isNotBlank()) " · " + tx.note else ""
+                    Text(sub, color = Ink.copy(alpha = 0.65f), fontSize = 13.sp, maxLines = 1)
+                }
+                Text(
+                    (if (tx.type == 0) "+" else "−") + rp(tx.amount),
+                    color = if (tx.type == 0) Green else Red, fontWeight = FontWeight.Bold, fontSize = 16.sp
+                )
+            }
+            if (open) {
+                Spacer(Modifier.height(12.dp))
+                GlassButton("Hapus", onDelete, tint = Red, hue = true, textColor = Color.White, height = 40.dp, fontSize = 14.sp)
+            }
+        }
+    }
+}
+
+// ───────────── Pengeluaran ─────────────
+
+@Composable
+fun ExpenseScreen(store: Store) {
+    val start = remember { monthStart() }
+    val exp = store.items.filter { it.type == 1 && it.time >= start }
+    val total = exp.sumOf { it.amount }
+    val cats = exp.groupBy { it.category }.map { it.key to it.value.sumOf { t -> t.amount } }.sortedByDescending { it.second }
+    LazyColumn(
+        Modifier.fillMaxSize().statusBarsPadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item { ScreenTitle("Pengeluaran", monthLabel()) }
+        item {
+            GlassCard {
+                Column(Modifier.padding(20.dp)) {
+                    Text("Total bulan ini", color = Ink.copy(alpha = 0.7f), fontSize = 14.sp)
+                    Text(rp(total), color = Red, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("${exp.size} transaksi", color = Ink.copy(alpha = 0.7f), fontSize = 13.sp)
+                }
+            }
+        }
+        if (cats.isEmpty()) {
+            item {
+                GlassCard {
+                    Text("Belum ada pengeluaran bulan ini.", color = Ink, modifier = Modifier.padding(20.dp))
+                }
+            }
+        }
+        items(cats, key = { it.first }) { (name, sum) ->
+            val frac = if (total > 0) (sum.toFloat() / total.toFloat()).coerceIn(0.02f, 1f) else 0.02f
+            GlassCard {
+                Column(Modifier.padding(16.dp)) {
+                    Row(Modifier.fillMaxWidth()) {
+                        Text(name, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        Text(rp(sum), color = Ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)).background(Ink.copy(alpha = 0.12f))) {
+                        Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(Blue))
+                    }
+                    Text("${(frac * 100).toInt()}%", color = Ink.copy(alpha = 0.65f), fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+        }
+    }
+}
+
+// ───────────── Kalkulator ─────────────
+
+@Composable
+fun CalcScreen() {
+    var expr by remember { mutableStateOf("") }
+    var last by remember { mutableStateOf("") }
+    var done by remember { mutableStateOf(false) }
+    val ops = "+−×÷"
+
+    fun press(k: String) {
+        when (k) {
+            "C" -> { expr = ""; last = ""; done = false }
+            "⌫" -> { if (!done) expr = expr.dropLast(1) }
+            "=" -> {
+                val v = Calc.eval(expr)
+                if (v == null) {
+                    last = "Tidak valid"
+                } else {
+                    last = expr
+                    expr = Calc.fmt(v)
+                    done = true
+                }
+            }
+            "+", "−", "×", "÷" -> {
+                done = false
+                expr = when {
+                    expr.isEmpty() -> if (k == "−") "−" else ""
+                    expr.last() in ops -> expr.dropLast(1) + k
+                    else -> expr + k
+                }
+            }
+            "%" -> { done = false; if (expr.isNotEmpty() && (expr.last().isDigit() || expr.last() == '%')) expr += "%" }
+            "." -> {
+                if (done) { expr = ""; done = false }
+                val seg = expr.takeLastWhile { it.isDigit() || it == '.' }
+                if (!seg.contains('.')) expr += if (seg.isEmpty()) "0." else "."
+            }
+            else -> {
+                if (done) { expr = ""; done = false }
+                if (expr.length < 30) expr += k
+            }
+        }
+    }
+
+    val live = if (!done && expr.any { it in ops || it == '%' }) Calc.eval(expr)?.let { "= " + Calc.fmt(it) } ?: "" else ""
+    val sub = if (done) last else live
+
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp).padding(bottom = 100.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        ScreenTitle("Kalkulator", "Hitung cepat sebelum mencatat")
+        GlassCard(Modifier.weight(1f)) {
+            Column(
+                Modifier.fillMaxSize().padding(20.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.Bottom
+            ) {
+                Text(sub, color = Ink.copy(alpha = 0.65f), fontSize = 16.sp, maxLines = 1)
+                val main = expr.ifEmpty { "0" }
+                Text(
+                    main, color = Ink, fontWeight = FontWeight.ExtraBold, maxLines = 1,
+                    fontSize = if (main.length > 12) 30.sp else if (main.length > 8) 40.sp else 52.sp,
+                    textAlign = TextAlign.End
+                )
+            }
+        }
+        val rows = listOf(
+            listOf("C", "⌫", "%", "÷"),
+            listOf("7", "8", "9", "×"),
+            listOf("4", "5", "6", "−"),
+            listOf("1", "2", "3", "+"),
+            listOf("0", ".", "=")
+        )
+        rows.forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                row.forEach { k ->
+                    val isOp = k in listOf("÷", "×", "−", "+", "%")
+                    val tint = when {
+                        k == "C" -> Red
+                        k == "=" || isOp -> Blue
+                        k == "⌫" -> Color.White.copy(alpha = 0.3f)
+                        else -> Color.White.copy(alpha = 0.3f)
+                    }
+                    val hue = k == "C" || k == "=" || isOp
+                    GlassButton(
+                        k, { press(k) },
+                        Modifier.weight(if (k == "=") 2f else 1f),
+                        tint = tint, hue = hue,
+                        textColor = if (hue) Color.White else null,
+                        height = 64.dp, fontSize = 22.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ───────────── Tambah catatan ─────────────
+
+@Composable
+fun GlassField(value: String, onChange: (String) -> Unit, hint: String, number: Boolean) {
+    Box(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .background(Color.White.copy(alpha = 0.45f)).padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        if (value.isEmpty()) Text(hint, color = Ink.copy(alpha = 0.5f), fontSize = 17.sp)
+        BasicTextField(
+            value = value, onValueChange = onChange, singleLine = true,
+            textStyle = TextStyle(color = Ink, fontSize = 17.sp),
+            keyboardOptions = KeyboardOptions(keyboardType = if (number) KeyboardType.Number else KeyboardType.Text),
+            cursorBrush = SolidColor(Blue), modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+fun AddSheet(onDismiss: () -> Unit, onSave: (Tx) -> Unit) {
+    var type by remember { mutableStateOf(1) }
+    var amount by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    var cat by remember { mutableStateOf(ExpenseCats[0]) }
+    val cats = if (type == 0) IncomeCats else ExpenseCats
+    val dismiss by rememberUpdatedState(onDismiss)
+
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f))
+            .pointerInput(Unit) { detectTapGestures { dismiss() } }
+            .imePadding(),
+        contentAlignment = Alignment.Center
+    ) {
+        GlassSurface(
+            Modifier.padding(20.dp).fillMaxWidth().pointerInput(Unit) { detectTapGestures { } },
+            corner = 32.dp, spec = CardSpec, tint = Color.White.copy(alpha = 0.55f)
+        ) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text("Tambah catatan", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassButton(
+                        "Pengeluaran", { type = 1; cat = ExpenseCats[0] }, Modifier.weight(1f),
+                        tint = if (type == 1) Blue else Color.White.copy(alpha = 0.3f), hue = type == 1,
+                        textColor = if (type == 1) Color.White else Ink, height = 44.dp, fontSize = 14.sp
+                    )
+                    GlassButton(
+                        "Pemasukan", { type = 0; cat = IncomeCats[0] }, Modifier.weight(1f),
+                        tint = if (type == 0) Blue else Color.White.copy(alpha = 0.3f), hue = type == 0,
+                        textColor = if (type == 0) Color.White else Ink, height = 44.dp, fontSize = 14.sp
+                    )
+                }
+                GlassField(amount, { amount = it.filter { c -> c.isDigit() }.take(12) }, "Jumlah (Rp)", true)
+                GlassField(note, { note = it.take(40) }, "Catatan (opsional)", false)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    cats.forEach { c ->
+                        GlassButton(
+                            c, { cat = c }, tint = if (cat == c) Blue else Color.White.copy(alpha = 0.3f), hue = cat == c,
+                            textColor = if (cat == c) Color.White else Ink, height = 38.dp, fontSize = 14.sp
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassButton("Batal", onDismiss, Modifier.weight(1f), tint = Color.White.copy(alpha = 0.3f), textColor = Ink)
+                    GlassButton(
+                        "Simpan",
+                        {
+                            val a = amount.toLongOrNull() ?: 0L
+                            if (a > 0) {
+                                val now = System.currentTimeMillis()
+                                onSave(Tx(now, type, a, cat, note.trim(), now))
+                            }
+                        },
+                        Modifier.weight(1f), tint = Blue, hue = true, textColor = Color.White
+                    )
+                }
+            }
+        }
+    }
+}
+=== FILE: app/src/main/java/app/glassfinance/MainActivity.kt ===
+package app.glassfinance
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.dp
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val clear = android.graphics.Color.TRANSPARENT
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(clear, clear),
+            navigationBarStyle = SystemBarStyle.light(clear, clear)
+        )
+        val bmp = BitmapFactory.decodeResource(resources, R.drawable.wallpaper_light)
+        val small = Bitmap.createScaledBitmap(bmp, 59, 128, true)
+        val wp = WallpaperState(bmp.asImageBitmap(), small)
+        val store = Store(applicationContext)
+        setContent { App(wp, store) }
+    }
+}
+
+@Composable
+fun App(wp: WallpaperState, store: Store) {
+    var tab by remember { mutableIntStateOf(0) }
+    var showAdd by remember { mutableStateOf(false) }
+    CompositionLocalProvider(LocalWallpaper provides wp) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onSizeChanged { wp.size = Size(it.width.toFloat(), it.height.toFloat()) }
+                .drawBehind { drawWallpaper(wp.image, size) }
+        ) {
+            when (tab) {
+                0 -> NotesScreen(store) { showAdd = true }
+                1 -> ExpenseScreen(store)
+                else -> CalcScreen()
+            }
+            GlassTabBar(
+                labels = listOf("Catatan", "Pengeluaran", "Kalkulator"),
+                selected = tab,
+                onSelect = { tab = it },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            )
+            if (showAdd) {
+                AddSheet(onDismiss = { showAdd = false }, onSave = { store.add(it); showAdd = false })
+            }
+        }
+    }
+}
