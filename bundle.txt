@@ -262,6 +262,8 @@ half4 main(float2 coord) {
 package app.glassfinance
 
 import android.graphics.Bitmap
+import android.graphics.ColorMatrix as AColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
@@ -272,6 +274,13 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -334,10 +343,15 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-val Ink = Color(0xFF0B2233)
+val InkDark = Color(0xFF0B2233)
 val Blue = Color(0xFF0088FF)
-val Green = Color(0xFF0A7F55)
-val Red = Color(0xFFD11D48)
+val Ink: Color @Composable get() = if (isSystemInDarkTheme()) Color.White else InkDark
+val Green: Color @Composable get() = if (isSystemInDarkTheme()) Color(0xFF34D399) else Color(0xFF0A7F55)
+val Red: Color @Composable get() = if (isSystemInDarkTheme()) Color(0xFFFB7185) else Color(0xFFD11D48)
+
+/** Tint track/kartu: #121212 (gelap) atau #FAFAFA (terang), alpha 0.4, seperti di APK. */
+@Composable
+fun cardTint(): Color = (if (isSystemInDarkTheme()) Color(0xFF121212) else Color(0xFFFAFAFA)).copy(alpha = 0.4f)
 
 /** Wallpaper = backdrop kaca. Kaca menggambar ulang wallpaper ini lalu membiaskannya. */
 class WallpaperState(val image: ImageBitmap, private val small: Bitmap) {
@@ -389,7 +403,7 @@ fun DrawScope.drawWallpaper(img: ImageBitmap, cs: Size) {
 fun adaptiveColor(rect: Rect?): Color {
     val wp = LocalWallpaper.current
     val lum = if (rect == null) 0.5f else wp.luminance(rect)
-    return animateColorAsState(if (lum > 0.5f) Ink else Color.White, tween(1000), label = "adaptive").value
+    return animateColorAsState(if (lum > 0.5f) InkDark else Color.White, tween(1000), label = "adaptive").value
 }
 
 data class GlassSpec(
@@ -398,10 +412,11 @@ data class GlassSpec(
     val refractionHeight: Dp = 14.dp,
     val refractionAmount: Dp = 22.dp,
     val depth: Float = 0f,
-    val dispersion: Float = 0f
+    val dispersion: Float = 0f,
+    val saturation: Float = 1f
 )
 
-val CardSpec = GlassSpec(blur = 14.dp, refractionHeight = 10.dp, refractionAmount = 14.dp)
+val CardSpec = GlassSpec(blur = 14.dp, refractionHeight = 10.dp, refractionAmount = 14.dp, saturation = 1.4f)
 
 @Composable
 fun GlassSurface(
@@ -436,6 +451,10 @@ fun GlassSurface(
                     var eff: AndroidRenderEffect? = null
                     val blurPx = spec.blur.toPx()
                     if (blurPx > 0f) eff = AndroidRenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
+                    if (spec.saturation != 1f) {
+                        val f = ColorMatrixColorFilter(AColorMatrix().apply { setSaturation(spec.saturation) })
+                        eff = if (eff != null) AndroidRenderEffect.createColorFilterEffect(f, eff) else AndroidRenderEffect.createColorFilterEffect(f)
+                    }
                     if (spec.refract && w > 0f && h > 0f) {
                         refr.setFloatUniform("size", w, h)
                         refr.setFloatUniform("offset", 0f, 0f)
@@ -502,7 +521,7 @@ fun GlassCard(modifier: Modifier = Modifier, content: @Composable BoxScope.() ->
         modifier = modifier.fillMaxWidth(),
         corner = 28.dp,
         spec = CardSpec,
-        tint = Color.White.copy(alpha = 0.42f),
+        tint = cardTint(),
         content = content
     )
 }
@@ -578,7 +597,7 @@ fun TabIcon(i: Int, color: Color) {
     }
 }
 
-/** Bottom tabs: track kaca + thumb lensa yang bisa di-drag dan snap ke tab terdekat. */
+/** Bottom tabs: track gelap jenuh, indikator pil datar, lensa besar muncul saat ditekan/di-drag. */
 @Composable
 fun GlassTabBar(
     labels: List<String>,
@@ -588,26 +607,34 @@ fun GlassTabBar(
     height: Dp = 64.dp
 ) {
     val n = labels.size
-    val pad = 4.dp
+    val pad = 3.dp
+    val dark = isSystemInDarkTheme()
+    val idle = if (dark) Color.White else InkDark
     BoxWithConstraints(modifier.fillMaxWidth().height(height)) {
+        val density = LocalDensity.current
         val tabW = (maxWidth - pad * 2) / n
-        val tabWpx = with(androidx.compose.ui.platform.LocalDensity.current) { tabW.toPx() }
-        val padPx = with(androidx.compose.ui.platform.LocalDensity.current) { pad.toPx() }
+        val tabWpx = with(density) { tabW.toPx() }
+        val padPx = with(density) { pad.toPx() }
+        val thumbH = height - pad * 2
+        val thumbHpx = with(density) { thumbH.toPx() }
+        val barHpx = with(density) { height.toPx() }
         val pos = remember { Animatable(selected.toFloat()) }
+        val ind = remember { Animatable(selected.toFloat()) }
         val scope = rememberCoroutineScope()
         var pressed by remember { mutableStateOf(false) }
-        val ps by animateFloatAsState(if (pressed) 1f else 0f, label = "thumbPress")
-        var rect by remember { mutableStateOf<Rect?>(null) }
-        val fg = adaptiveColor(rect)
+        val ps by animateFloatAsState(if (pressed) 1f else 0f, spring(dampingRatio = 0.7f, stiffness = 300f), label = "ps")
         val sel by rememberUpdatedState(onSelect)
         val settle = spring<Float>(dampingRatio = 0.72f, stiffness = 380f)
 
-        LaunchedEffect(selected) { pos.animateTo(selected.toFloat(), settle) }
+        LaunchedEffect(selected) {
+            launch { pos.animateTo(selected.toFloat(), settle) }
+            ind.animateTo(selected.toFloat(), spring(dampingRatio = 0.8f, stiffness = 250f))
+        }
 
         Box(
             Modifier
                 .fillMaxSize()
-                .onGloballyPositioned { rect = it.boundsInRoot() }
+                .graphicsLayer { scaleX = 1f + 0.04f * ps; scaleY = 1f + 0.04f * ps }
                 .pointerInput(n) {
                     detectTapGestures(
                         onPress = { pressed = true; tryAwaitRelease(); pressed = false },
@@ -630,31 +657,74 @@ fun GlassTabBar(
                     }
                 }
         ) {
+            // track: blur + jenuh + redup
             GlassSurface(
                 Modifier.fillMaxSize(),
                 corner = null,
-                spec = GlassSpec(blur = 10.dp, refract = false),
-                tint = Color.White.copy(alpha = 0.14f)
+                spec = GlassSpec(blur = 8.dp, refractionHeight = 8.dp, refractionAmount = 12.dp, saturation = 1.4f),
+                tint = cardTint().copy(alpha = 0.4f - 0.2f * ps)
             )
-            GlassSurface(
+            // indikator tab terpilih (pil datar)
+            Box(
                 Modifier
-                    .offset { IntOffset((padPx + pos.value * tabWpx).roundToInt(), padPx.roundToInt()) }
-                    .width(tabW)
-                    .height(height - pad * 2)
-                    .graphicsLayer { scaleX = 1f + 0.12f * ps; scaleY = 1f + 0.12f * ps },
-                corner = null,
-                spec = GlassSpec(blur = 1.dp, refractionHeight = 26.dp, refractionAmount = 38.dp, depth = 0.2f, dispersion = 0.5f),
-                tint = Color.White.copy(alpha = 0.10f)
+                    .offset { IntOffset((padPx + ind.value * tabWpx).roundToInt(), padPx.roundToInt()) }
+                    .width(tabW).height(thumbH)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = if (dark) 0.14f else 0.30f))
             )
+            // label
             Row(Modifier.fillMaxSize().padding(pad)) {
                 labels.forEachIndexed { i, l ->
+                    val c = if (i == selected) Blue else idle
                     Column(
                         Modifier.weight(1f).fillMaxHeight(),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        TabIcon(i, fg)
-                        Text(l, color = fg, fontSize = 11.sp, fontWeight = if (i == selected) FontWeight.ExtraBold else FontWeight.Medium)
+                        TabIcon(i, c)
+                        Text(l, color = c, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+            // lensa: hanya saat ditekan
+            if (ps > 0.01f) {
+                val k = 1f + 0.33f * ps
+                val lw = tabW * k
+                val lh = thumbH * k
+                val lwPx = tabWpx * k
+                val lhPx = thumbHpx * k
+                val lx = padPx + (pos.value + 0.5f) * tabWpx - lwPx / 2f
+                val ly = (barHpx - lhPx) / 2f
+                GlassSurface(
+                    Modifier
+                        .offset { IntOffset(lx.roundToInt(), ly.roundToInt()) }
+                        .width(lw).height(lh)
+                        .graphicsLayer { alpha = min(1f, ps * 1.5f) },
+                    corner = null,
+                    spec = GlassSpec(
+                        blur = 1.dp, refractionHeight = lh * 0.26f, refractionAmount = lh * 0.55f,
+                        depth = 0.2f, dispersion = 0.6f
+                    ),
+                    tint = Color.White.copy(alpha = 0.05f)
+                ) {
+                    Box(Modifier.fillMaxSize().clipToBounds().graphicsLayer { scaleX = 1.12f; scaleY = 1.12f }) {
+                        Row(
+                            Modifier
+                                .requiredWidth(tabW * n)
+                                .fillMaxHeight()
+                                .offset { IntOffset((padPx - lx).roundToInt(), 0) }
+                        ) {
+                            labels.forEachIndexed { i, l ->
+                                Column(
+                                    Modifier.weight(1f).fillMaxHeight(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    TabIcon(i, Blue)
+                                    Text(l, color = Blue, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -795,6 +865,7 @@ object Calc {
 package app.glassfinance
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -1092,7 +1163,7 @@ fun CalcScreen() {
 fun GlassField(value: String, onChange: (String) -> Unit, hint: String, number: Boolean) {
     Box(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-            .background(Color.White.copy(alpha = 0.45f)).padding(horizontal = 16.dp, vertical = 14.dp)
+            .background(Color.White.copy(alpha = if (isSystemInDarkTheme()) 0.12f else 0.45f)).padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
         if (value.isEmpty()) Text(hint, color = Ink.copy(alpha = 0.5f), fontSize = 17.sp)
         BasicTextField(
@@ -1121,7 +1192,7 @@ fun AddSheet(onDismiss: () -> Unit, onSave: (Tx) -> Unit) {
     ) {
         GlassSurface(
             Modifier.padding(20.dp).fillMaxWidth().pointerInput(Unit) { detectTapGestures { } },
-            corner = 32.dp, spec = CardSpec, tint = Color.White.copy(alpha = 0.55f)
+            corner = 32.dp, spec = CardSpec, tint = cardTint().copy(alpha = 0.6f)
         ) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("Tambah catatan", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
