@@ -1,0 +1,36 @@
+name: Build APK
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Siapkan proyek dari bundle.txt dan base.apk
+        run: |
+          python3 - <<'PY'
+          import re, os
+          t = open('bundle.txt', encoding='utf-8').read()
+          parts = re.split(r'^=== FILE: (.+?) ===\n', t, flags=re.M)
+          for i in range(1, len(parts), 2):
+              p = parts[i]
+              os.makedirs(os.path.dirname(p) or '.', exist_ok=True)
+              open(p, 'w', encoding='utf-8').write(parts[i + 1])
+          PY
+          mkdir -p app/src/main/res/drawable-nodpi
+          unzip -p base.apk "assets/composeResources/glass.app.generated.resources/drawable/wallpaper_light.webp" > app/src/main/res/drawable-nodpi/wallpaper_light.webp
+          ls -la app/src/main/res/drawable-nodpi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - run: gradle assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
